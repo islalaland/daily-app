@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>일일업무</title>
+<style>
+body{font-family:sans-serif;background:#fff;color:#111;max-width:560px;margin:0 auto;padding:16px}
+h1{font-family:serif;text-align:center;letter-spacing:.4em}
+input,select,textarea,button{font-size:16px;width:100%;box-sizing:border-box;padding:10px;margin:4px 0;border:1px solid #333;border-radius:4px;background:#fff;color:#111}
+textarea{height:130px}
+button{background:#1f3a5f;color:#fff}
+button:disabled{opacity:.4}
+canvas{width:100%;border:1px solid #999;margin-top:8px}
+#msg{min-height:1.5em;font-weight:bold}
+</style></head><body>
+<h1>일일업무</h1>
+<input type="date" id="date">
+<input type="password" id="pin" placeholder="암호(토큰 붙여넣기)">
+<select id="key"></select>
+<textarea id="text" placeholder="주요 내용"></textarea>
+<input id="who" placeholder="담당자" hidden>
+<input id="note" placeholder="비고">
+<button id="save">저장</button>
+<button id="view">전체 미리보기</button>
+<button id="share" disabled>카톡으로 공유</button>
+<div id="msg"></div>
+<canvas id="c" width="1000" height="1340" hidden></canvas>
+<script>
+// 2) 내 GitHub아이디/비공개저장소이름 으로 바꾸세요
+const REPO = 'islalaland/daily-data';
+// 3) 이름을 확인하세요
+const NAMES = ['박○', '허림', '주혜지'];
+
+const $ = id => document.getElementById(id);
+const KEYS = [...NAMES, '지시1', '지시2'];
+const LABELS = [...NAMES, '대표이사 지시사항 1', '대표이사 지시사항 2'];
+KEYS.forEach((k, i) => $('key').add(new Option(LABELS[i], k)));
+$('date').value = new Date().toLocaleDateString('sv-SE');
+try { $('pin').value = localStorage.pin || ''; $('key').value = localStorage.who || NAMES[0]; } catch (e) {}
+
+let file = null, loadedFor = '';
+const say = t => $('msg').textContent = t;
+const current = () => $('date').value + '|' + $('key').value;
+
+async function gh(path, opt = {}) {
+  return fetch('https://api.github.com/repos/' + REPO + path, {
+    ...opt, cache: 'no-store',
+    headers: {Authorization: 'Bearer ' + $('pin').value.trim(), Accept: 'application/vnd.github+json'}
+  });
+}
+async function readFile(path) {
+  const r = await gh(path);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('GitHub 오류 ' + r.status);
+  const j = await r.json();
+  const bytes = Uint8Array.from(atob(j.content.replace(/\n/g, '')), c => c.charCodeAt(0));
+  return {sha: j.sha, data: JSON.parse(new TextDecoder().decode(bytes))};
+}
+// 사람마다 파일을 따로 저장해서 서로 덮어쓰지 않음
+async function api(body) {
+  const date = $('date').value;
+  const path = k => `/contents/${date}/${KEYS.indexOf(k)}.json`;
+  if (!(await gh('')).ok) throw new Error('암호(토큰)나 저장소 이름을 확인해주세요.');
+  try { localStorage.pin = $('pin').value; } catch (e) {}
+  if (body.action === 'save') {
+    const old = await readFile(path(body.key));
+    const json = JSON.stringify({text: body.text, who: body.who, note: body.note});
+    const content = btoa(Array.from(new TextEncoder().encode(json), b => String.fromCharCode(b)).join(''));
+    const r = await gh(path(body.key), {method: 'PUT', body: JSON.stringify({message: date, content, sha: old?.sha})});
+    if (!r.ok) throw new Error('GitHub 오류 ' + r.status);
+    return {};
+  }
+  const data = {};
+  await Promise.all(KEYS.map(async k => { const f = await readFile(path(k)); if (f) data[k] = f.data; }));
+  return {data};
+}
+function reset() { file = null; $('share').disabled = true; $('c').hidden = true; }
+
+// 저장된 내용을 먼저 불러와야 저장 가능 (덮어쓰기 방지)
+async function load() {
+  reset(); loadedFor = ''; $('save').disabled = true;
+  const want = current();
+  $('who').hidden = !$('key').value.startsWith('지시');
+  ['text', 'who', 'note'].forEach(f => $(f).value = '');
+  if (!$('pin').value) return say('암호를 입력해주세요.');
+  try {
+    say('불러오는 중…');
+    const d = (await api({action: 'load'})).data[$('key').value] || {};
+    if (want !== current()) return;
+    ['text', 'who', 'note'].forEach(f => $(f).value = d[f] || '');
+    loadedFor = want; $('save').disabled = false; say('');
+  } catch (e) { say('불러오지 못했어요: ' + e.message); }
+}
+['date', 'key', 'pin'].forEach(id => $(id).onchange = () => {
+  try { localStorage.who = $('key').value; } catch (e) {}
+  load();
+});
+['text', 'who', 'note'].forEach(id => $(id).oninput = reset);
+
+$('save').onclick = async () => {
+  if (loadedFor !== current()) return;
+  try {
+    say('저장 중…');
+    await api({action: 'save', key: $('key').value, text: $('text').value, who: $('who').value, note: $('note').value});
+    say('저장했어요.');
+  } catch (e) { say('저장하지 못했어요: ' + e.message); }
+};
+
+function draw(data) {
+  const c = $('c'), g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 1000, 1340);
+  g.strokeStyle = g.fillStyle = '#000'; g.textBaseline = 'middle'; g.textAlign = 'center';
+  const box = (x, y, w, h, t = '', size = 22) => {
+    g.strokeRect(x, y, w, h);
+    g.font = size + 'px sans-serif';
+    g.fillText(t, x + w / 2, y + h / 2);
+  };
+  const para = (t = '', x, y, w, h) => {
+    let size = 22, lines;
+    do {
+      g.font = size + 'px sans-serif'; lines = [];
+      t.split('\n').forEach(p => {
+        let s = '';
+        for (const ch of p) {
+          if (g.measureText(s + ch).width > w - 20) { lines.push(s); s = ''; }
+          s += ch;
+        }
+        lines.push(s);
+      });
+    } while (lines.length * size * 1.35 > h - 12 && --size > 8);
+    g.textAlign = 'left';
+    lines.forEach((l, i) => g.fillText(l, x + 10, y + 10 + size / 2 + i * size * 1.35));
+    g.textAlign = 'center';
+  };
+  g.font = '52px serif'; g.fillText('일 일 업 무', 360, 100);
+  box(720, 40, 110, 40, '담 당'); box(830, 40, 130, 40, '대표이사');
+  box(720, 80, 110, 80); box(830, 80, 130, 80);
+  const d = new Date($('date').value + 'T00:00');
+  box(40, 180, 140, 55, '일 자');
+  box(180, 180, 780, 55, `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${'일월화수목금토'[d.getDay()]}요일`);
+  box(40, 270, 140, 70, '성 명'); box(180, 270, 610, 70, '주요 내용'); box(790, 270, 170, 70, '비 고');
+  NAMES.forEach((n, i) => {
+    const y = 340 + i * 240, r = data[n] || {};
+    box(40, y, 140, 240, n); box(180, y, 610, 240); box(790, y, 170, 240);
+    para(r.text, 180, y, 610, 240); para(r.note, 790, y, 170, 240);
+  });
+  box(40, 1090, 640, 40, '대표이사 지시사항'); box(680, 1090, 130, 40, '담당자'); box(810, 1090, 150, 40, '비 고');
+  ['지시1', '지시2'].forEach((k, i) => {
+    const y = 1130 + i * 85, r = data[k] || {};
+    box(40, y, 640, 85); box(680, y, 130, 85); box(810, y, 150, 85);
+    para(r.text, 40, y, 640, 85); para(r.who, 680, y, 130, 85); para(r.note, 810, y, 150, 85);
+  });
+}
+
+$('view').onclick = async () => {
+  reset();
+  const date = $('date').value;
+  try {
+    say('불러오는 중…');
+    const {data} = await api({action: 'load'});
+    if (date !== $('date').value) return;
+    draw(data); $('c').hidden = false;
+    $('c').toBlob(b => {
+      file = new File([b], `일일업무_${date}.png`, {type: 'image/png'});
+      $('share').disabled = false; say('확인 후 공유하세요. 저장한 내용만 보여요.');
+    });
+  } catch (e) { say('불러오지 못했어요: ' + e.message); }
+};
+
+$('share').onclick = async () => {
+  if (navigator.canShare && navigator.canShare({files: [file]})) {
+    try { await navigator.share({files: [file]}); }
+    catch (e) { if (e.name !== 'AbortError') say('공유 실패: 미리보기를 길게 눌러 저장해주세요.'); }
+  } else {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+    say('이미지를 저장했어요. 카톡에 첨부해주세요.');
+  }
+};
+load();
+</script></body></html>
